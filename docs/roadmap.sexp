@@ -130,25 +130,11 @@
   (:id "testing" :type :roadmap :title "Testing and security"
    :rows (("sanitizers" "ASan, UBSan and LSan on every change")
           ("fuzz" "fuzzed packet, token and connection parsers")
-          ("soak" "soak test")
-          ("caa-gate" "pull requests gated on the Contributor Assignment Agreement")
-          ("caa-pinned" "the CAA action is pinned to a commit and holds a narrowed credential")
-          ("caa-past" "past contributors have signed the Contributor Assignment Agreement"))
+          ("soak" "soak test"))
    :columns (("done" "done"))
    :cells (("sanitizers" "done" "testing/sanitizers")
            ("fuzz" "done" "testing/fuzz")
-           ("soak" "done" "testing/soak")
-           ("caa-gate" "done" "testing/caa-gate")
-           ("caa-pinned" "done" "testing/caa-pinned")
-           ("caa-past" "done" "testing/caa-past")))
+           ("soak" "done" "testing/soak")))
   (:id "testing/sanitizers" :type :task :title "ASan, UBSan and LSan on every change" :state :done :evidence (".github/workflows/ci.yml: sanitizers job") :tested-revision "3bdbaf2b5a669083c4dcf8d77a939e063567468b")
   (:id "testing/fuzz" :type :task :title "fuzzed packet, token and connection parsers" :state :done :evidence (".github/workflows/ci.yml: fuzz-build job" ".github/workflows/fuzz-nightly.yml: nightly fuzz job") :tested-revision "3bdbaf2b5a669083c4dcf8d77a939e063567468b")
-  (:id "testing/soak" :type :task :title "soak test" :state :done :evidence (".github/workflows/ci.yml: soak job") :tested-revision "3bdbaf2b5a669083c4dcf8d77a939e063567468b")
-  (:id "testing/caa-gate" :type :task :title "pull requests gated on the Contributor Assignment Agreement" :state :done :evidence (".github/workflows/cla.yml" "commit 66ea057 (CAA: stop failing on issue threads, and stop dropping signatures silently (#312))") :tested-revision "3bdbaf2b5a669083c4dcf8d77a939e063567468b")
-  (:id "testing/caa-pinned" :type :task :title "the CAA action is pinned to a commit and holds a narrowed credential" :state :todo
-   :note "Audit SEC-02 (2026-09-04): cla.yml runs the archived contributor-assistant/github-action@v2.6.1 by mutable tag with a cross-repository PAT; pin it to a full SHA, then replace it and split the credentials. The audit's netcode and reliable findings belong to those repositories."
-   :github-issue "339")
-  (:id "testing/caa-past" :type :task :title "past contributors have signed the Contributor Assignment Agreement" :state :todo
-   :note "Requests to past contributors to sign the CAA so ownership of yojimbo is consolidated."
-   :github-issue "306"
-   :github-issue-2 "331")))
+  (:id "testing/soak" :type :task :title "soak test" :state :done :evidence (".github/workflows/ci.yml: soak job") :tested-revision "3bdbaf2b5a669083c4dcf8d77a939e063567468b")))

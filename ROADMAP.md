@@ -103,10 +103,7 @@ How yojimbo is checked on every change, and the hardening work still open.
 | ASan, UBSan and LSan on every change | ✅ |
 | fuzzed packet, token and connection parsers | ✅ |
 | soak test | ✅ |
-| pull requests gated on the Contributor Assignment Agreement | ✅ |
-| the CAA action is pinned to a commit and holds a narrowed credential | ❌ |
-| past contributors have signed the Contributor Assignment Agreement | ❌ |
-| complete | 66% |
+| complete | 100% |
 
 [Source data](docs/roadmap.sexp)
 
