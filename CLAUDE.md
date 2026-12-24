@@ -30,7 +30,8 @@ SECURITY: yojimbo 1.6.3 and earlier vendor a netcode missing the AEAD nonce-reus
 (netcode 1.4.0); 1.7.0 was the first with it. See netcode's SECURITY.md.
 1.12.1 vendors netcode 1.4.5, which spends a connect token on the connection it admits and
 refuses tokens that predate the server's start. 1.16.0 vendors netcode 1.5.0 (`NETCODE 1.03`
-per-connection HChaCha20 key derivation). See SECURITY.md.
+per-connection HChaCha20 key derivation). 1.17.1 vendors netcode 1.5.1: a connection response
+must belong to the token it was sent for. See SECURITY.md.
 
 THE WRITE/READ RULE — read this BEFORE reporting any assert as a missing bounds check
 Glenn, 2026-07-26: "intention is on write, user is responsible to not crash or do undefined

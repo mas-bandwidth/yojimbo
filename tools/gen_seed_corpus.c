@@ -174,8 +174,13 @@ static void gen_netcode( const char * root )
         netcode_write_challenge_token( &challenge_token, challenge_token_data, sizeof( challenge_token_data ) );
 
         const uint64_t challenge_token_sequence = 0x1122334455667788ULL;
+
+        // the hmac of the private connect token the challenge token belongs to
+        uint8_t connect_token_mac[NETCODE_MAC_BYTES];
+        memset( connect_token_mac, 0, sizeof( connect_token_mac ) );
+
         if ( netcode_encrypt_challenge_token( challenge_token_data, sizeof( challenge_token_data ),
-                                              challenge_token_sequence, key ) != NETCODE_OK )
+                                              challenge_token_sequence, connect_token_mac, key ) != NETCODE_OK )
         {
             fprintf( stderr, "error: cannot encrypt challenge token\n" );
             exit( 1 );

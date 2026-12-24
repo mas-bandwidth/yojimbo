@@ -46,7 +46,7 @@ the marker below and **fails** if a newer, unreviewed release exists — it does
 issues; this file is the record. To clear it, review the new release and update the
 marker (and the log) here.
 
-    Last reviewed upstream release: 1.0.22
+    Last reviewed upstream release: 1.0.23
 
 Reviewing a new release means:
 
@@ -62,6 +62,22 @@ Reviewing a new release means:
 
 ### Review log
 
+- **1.0.23 (reviewed 2026-12-24, NOT incorporated).** The files of the slice were compared
+  one by one between the 1.0.22 and 1.0.23 releases. ChaCha20 (ref, SSSE3, AVX2), HChaCha20,
+  the Poly1305 one-shot code, both AEAD constructions and `crypto_verify_n` are the same.
+  What differs inside the slice corrects nothing netcode uses, and no output changes:
+  - `stream_chacha20.c`: an AVX-512 ChaCha20 is offered (speed), and a message longer than
+    the IETF limit is refused. netcode's messages are at most 1300 bytes.
+  - `poly1305_sse2.c`: the last word of the state is loaded and stored as 8 bytes, not 16.
+    `poly1305_donna64.h` differs by one space.
+  - `runtime.c`: detection of SHA instructions, and a clash with clang's `__cpuid` macro.
+  - `randombytes_sysrandom.c`, `randombytes.c`: arc4random on newer Apple systems,
+    WebAssembly and midipix.
+  - `core.c`: the misuse handler is called without the lock held; a spin hint for ARM.
+  - `utils.c`: `sodium_memcmp`, `sodium_is_zero`, `sodium_unpad` and `sodium_malloc`, none
+    of which netcode calls. It compares with `crypto_verify_16`.
+  The new signatures, SHA-256, IPcrypt and AEGIS work are outside the slice.
+
 - **1.0.22 attributes (2026-09-08, revised 2026-09-13).** Ten crypto
   declarations netcode actually calls now match upstream 1.0.22
   (`crypto_stream_chacha20{,_ietf}_xor{,_ic}`,
@@ -69,7 +85,7 @@ Reviewing a new release means:
   `crypto_aead_xchacha20poly1305_ietf_decrypt_detached` which had
   `nonnull(3, 5, 9, 9)` — nonce missing, parameter 9 twice; upstream is
   `nonnull(3, 5, 8, 9)`). A NULL additional-data pointer with length zero is a
-  valid call and is how netcode encrypts challenge tokens; the bare attribute
+  valid call, and was how netcode encrypted challenge tokens before 1.5.1; the bare attribute
   aborted a UBSAN build on that path. `sodium_memzero` is reachable from
   netcode.c (ten call sites, including `netcode.c:2985`); this revision
   matches upstream 1.0.22 (no nonnull). Eight other utils divergences remain:

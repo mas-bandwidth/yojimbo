@@ -8,12 +8,13 @@
 #              vendored build compiles
 #   minimum    the floor a system-installed copy must meet, enforced at configure time
 #
-# netcode's floor is 1.5.0: SECURITY.md records the connect token handling that lands in
+# netcode's floor is 1.5.1: SECURITY.md records the connect token handling that lands in
 # 1.4.5, yojimbo's server config passes max_connect_token_lifetime (a field netcode 1.4.4 and
 # earlier do not have), and 1.4.6 adds the eight-byte payload slack yojimbo's serialize
-# BitReader requires. 1.5.0 raises the floor to the vendored version: it upgrades the wire
+# BitReader requires. 1.5.0 upgrades the wire
 # protocol to NETCODE 1.03 with per-connection HChaCha20 key derivation, fixing the
-# unfinished-handshake and multi-server AEAD nonce-reuse issues recorded in SECURITY.md.
+# unfinished-handshake and multi-server AEAD nonce-reuse issues recorded in SECURITY.md, and
+# with 1.5.1 a connection response must belong to the token it was sent for.
 # Linking an older system netcode is refused rather than warned about.
 # serialize and reliable also floor at the vendored version because yojimbo's sources are
 # written against it and both define wire formats. serialize 2.3.0 carries serialize format 2.1,
@@ -23,5 +24,5 @@
 # cannot drift from the tree it describes.
 
 serialize  2.3.0   v2.3.0   2.3.0
-reliable   1.4.6   v1.4.6   1.4.6
-netcode    1.5.0   v1.5.0   1.5.0
+reliable   1.4.7   v1.4.7   1.4.7
+netcode    1.5.1   v1.5.1   1.5.1
