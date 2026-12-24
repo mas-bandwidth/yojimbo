@@ -57,7 +57,7 @@ Three checks keep this honest, all in-tree:
     `.github/workflows/ci.yml` and `fuzz-nightly.yml` and fails naming any that lack
     `-ffp-contract=off`.
 
-Note: `serialize.h` (lines 2682 and 2727) comments reference a `-ffp-contract=fast` test build
+Note: comments in `serialize.h` reference a `-ffp-contract=fast` test build
 — that build lives in the upstream `mas-bandwidth/serialize` repository and is not part of this
 one. Here the policy is `-ffp-contract=off` everywhere above.
 

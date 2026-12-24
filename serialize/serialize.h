@@ -35,9 +35,15 @@
 /** @file */
 
 #define SERIALIZE_VERSION_MAJOR 2
-#define SERIALIZE_VERSION_MINOR 1
-#define SERIALIZE_VERSION_PATCH 5
-#define SERIALIZE_VERSION "2.1.5"
+#define SERIALIZE_VERSION_MINOR 3
+#define SERIALIZE_VERSION_PATCH 0
+#define SERIALIZE_VERSION "2.3.0"
+
+// Define SERIALIZE_NO_FLOAT=1 consistently across translation units to omit
+// floating-point codecs. Zero and the default retain the complete API.
+#ifndef SERIALIZE_NO_FLOAT
+#define SERIALIZE_NO_FLOAT 0
+#endif
 
 #if defined(_MSC_VER)
 #define serialize_restrict __restrict
@@ -113,9 +119,10 @@
 #if defined( __clang__ ) || defined( __GNUC__ )
 #define SERIALIZE_BULK_COPY( dst, src, bytes ) __builtin_memcpy( ( dst ), ( src ), ( bytes ) )
 #else // #if defined( __clang__ ) || defined( __GNUC__ )
-#define SERIALIZE_BULK_COPY( dst, src, bytes ) memcpy( ( dst ), ( src ), ( bytes ) )
+#define SERIALIZE_BULK_COPY( dst, src, bytes ) ::memcpy( ( dst ), ( src ), ( bytes ) )
 #endif // #if defined( __clang__ ) || defined( __GNUC__ )
 
+#if !SERIALIZE_NO_FLOAT
 /*
     SERIALIZE_FLOAT_FORCE_ROUND( x ) — pins a float intermediate to its rounded float32
     value, so no floating point contraction setting can fuse it into a neighboring
@@ -160,6 +167,7 @@
     }                                                                                       \
     while ( 0 )
 #endif
+#endif // !SERIALIZE_NO_FLOAT
 
 #ifndef serialize_assert
 #include <assert.h>
@@ -262,7 +270,9 @@
 #include <stdint.h>     // fixed width integer types
 #include <stddef.h>     // size_t, NULL
 #include <string.h>     // memcpy, memset, strlen
+#if !SERIALIZE_NO_FLOAT
 #include <math.h>       // ceil, floor
+#endif // !SERIALIZE_NO_FLOAT
 
 // 128 bit integer support.
 //
@@ -1551,6 +1561,7 @@ namespace serialize
         return ( bits & 0x7FF0000000000000ULL ) != 0x7FF0000000000000ULL;
     }
 
+#if !SERIALIZE_NO_FLOAT
     /**
         Is this float finite? The bit test behind float_bits_are_finite, by value, for the compressed float declaration checks.
      */
@@ -1561,6 +1572,7 @@ namespace serialize
         memcpy( &bits, &value, sizeof( bits ) );
         return float_bits_are_finite( bits );
     }
+#endif // !SERIALIZE_NO_FLOAT
 
     /**
         Bitpacks unsigned integer values to a buffer.
@@ -1824,6 +1836,27 @@ namespace serialize
     };
 
     /**
+        Does this byte count fit a signed bit cursor?
+        The cursor stores the size in bits, eight per byte. Poison steps one past
+        that, and rounding the cursor up to a byte adds 7. A negative count, or
+        one whose bit count does not leave those 8 bits, is not a size: the
+        multiply is not performed, and the reader stays empty.
+        The largest accepted count is the greatest multiple of 8 that is at most
+        INT64_MAX - 8, divided by 8. One above that still fits in a signed
+        multiply and still does not leave the 8 bits.
+     */
+
+    inline bool byte_count_fits_reader( int64_t bytes )
+    {
+        const int64_t max_bytes = ( INT64_MAX - 15 ) / 8;
+        // one unsigned compare: a negative count converts above every accepted count
+        return uint64_t( bytes ) <= uint64_t( max_bytes );
+    }
+
+    serialize_static_assert( ( ( INT64_MAX - 15 ) / 8 ) * 8 <= INT64_MAX - 8, "the largest read count leaves cursor headroom" );
+    serialize_static_assert( ( ( ( INT64_MAX - 15 ) / 8 ) + 1 ) * 8 > INT64_MAX - 8, "one more byte does not leave cursor headroom" );
+
+    /**
         Reads bit packed integer values from a buffer.
         Relies on the user reconstructing the exact same set of bit reads as bit writes when the buffer was written. This is an unattributed bitpacked binary stream!
         Implementation: branchless. Each read loads a 64 bit window from the current byte position with memcpy and shifts by the bit remainder.
@@ -1847,6 +1880,14 @@ namespace serialize
         {
             serialize_assert( data );
             m_data = static_cast<const uint8_t*>( data );
+            // the count is judged before the multiply. a rejected count is an empty reader
+            if ( !byte_count_fits_reader( bytes ) )
+            {
+                m_numBytes = 0;
+                m_numBits = 0;
+                m_bitsRead = 0;
+                return;
+            }
             m_numBytes = bytes;
             m_numBits = m_numBytes * 8;
             m_bitsRead = 0;
@@ -1857,15 +1898,13 @@ namespace serialize
             Any buffer size is supported, as packets read from the network need not be a multiple of any word size.
             IMPORTANT: The actual buffer allocated for the packet data must extend at least 8 bytes past the end of the data, because the reader loads a 64 bit window from the current byte position, and near the end of the stream that window begins inside the final bytes. The bytes past the end are loaded but never interpreted.
             @param data Pointer to the bitpacked data to read. Does not need to be aligned: the reader loads each window with memcpy, which packet payloads require because they typically start at an unaligned offset once the transport header is stripped.
-            @param bytes The number of bytes of bitpacked data to read. Buffer sizes are effectively unlimited, because bit counts are stored in 64 bit signed integers.
+            @param bytes The number of bytes of bitpacked data to read. A count byte_count_fits_reader rejects leaves the reader empty; the bit count is not formed.
             @see BitWriter
          */
 
-        BitReader( const void * serialize_restrict data, int64_t bytes ) : m_data( static_cast<const uint8_t*>( data ) ), m_numBytes( bytes )
+        BitReader( const void * serialize_restrict data, int64_t bytes ) : m_data( static_cast<const uint8_t*>( data ) ), m_numBits( byte_count_fits_reader( bytes ) ? bytes * 8 : 0 ), m_numBytes( byte_count_fits_reader( bytes ) ? bytes : 0 ), m_bitsRead( 0 )
         {
             serialize_assert( data );
-            m_numBits = m_numBytes * 8;
-            m_bitsRead = 0;
         }
 
         /**
@@ -1877,7 +1916,9 @@ namespace serialize
 
         bool WouldReadPastEnd( int bits ) const
         {
-            return m_bitsRead + bits > m_numBits;
+            // subtract, do not add. both ends are in range: the byte count was
+            // checked, and the cursor is inside the buffer or one past it (poison)
+            return int64_t( bits ) > m_numBits - m_bitsRead;
         }
 
         /**
@@ -1888,7 +1929,7 @@ namespace serialize
 
         SERIALIZE_ALWAYS_INLINE void PoisonPosition()
         {
-            m_bitsRead = m_numBits + 1;
+            m_bitsRead = m_numBits + 1; // fits: byte_count_fits_reader left a bit above the cursor
         }
 
         /**
@@ -1906,7 +1947,7 @@ namespace serialize
             serialize_assert( m_data );                 // if this fires, the reader was used before Initialize
             serialize_assert( bits > 0 );
             serialize_assert( bits <= 32 );
-            serialize_assert( m_bitsRead + bits <= m_numBits );
+            serialize_assert( int64_t( bits ) <= m_numBits - m_bitsRead );
 
             // loads up to 7 bytes past the last data byte: the allocation contract covers this
             uint64_t window;
@@ -1952,7 +1993,9 @@ namespace serialize
             serialize_assert( m_data );                 // if this fires, the reader was used before Initialize
             serialize_assert( data || bytes == 0 );
             serialize_assert( GetAlignBits() == 0 );
-            serialize_assert( uint64_t(m_bitsRead) + uint64_t(bytes) * 8 <= uint64_t(m_numBits) );
+            serialize_assert( bytes >= 0 );
+            serialize_assert( m_bitsRead <= m_numBits );
+            serialize_assert( bytes <= ( m_numBits - m_bitsRead ) / 8 );
 
             // the bit index is byte aligned here (see the align assert), so this is a straight copy —
             // through SERIALIZE_BULK_COPY, because a plain memcpy spelling here re-arms the fortify
@@ -2353,10 +2396,17 @@ namespace serialize
 
         void Initialize( const uint8_t * buffer, int64_t bytes )
         {
+            // U7: a count that does not fit the cursor is misuse on read. judged
+            // before the reader multiplies, and the reader left empty
+            if ( !byte_count_fits_reader( bytes ) )
+            {
+                m_reader.Initialize( buffer, 0 );
+                m_refusal = REFUSAL_NONE;
+                Fail( REFUSAL_VALUE_OUT_OF_RANGE );
+                return;
+            }
             m_reader.Initialize( buffer, bytes );
             m_refusal = REFUSAL_NONE;
-            if ( bytes < 0 )                // U7, see the constructor
-                Fail( REFUSAL_VALUE_OUT_OF_RANGE );
         }
 
         /**
@@ -2378,10 +2428,11 @@ namespace serialize
         bool InitializePadded( uint8_t * destination, int64_t destination_bytes, const uint8_t * data, int64_t bytes )
         {
             serialize_assert( destination );
-            // IMPLEMENTING.md U7 and U16: a reader never traps. A negative byte count, or a
-            // declared size the destination cannot hold with its 8 bytes of slack, is caller
-            // misuse on read and refuses as value_out_of_range, with no assertion
-            if ( bytes < 0 || destination_bytes < 8 || destination_bytes - 8 < bytes )
+            // IMPLEMENTING.md U7 and U16: a reader never traps. A negative byte count, a count
+            // whose bit length does not fit the cursor, or a declared size the destination
+            // cannot hold with its 8 bytes of slack, is caller misuse on read and refuses as
+            // value_out_of_range, with no assertion. the count is judged before the copy
+            if ( !byte_count_fits_reader( bytes ) || destination_bytes < 8 || destination_bytes - 8 < bytes )
             {
                 m_reader.Initialize( destination, 0 );
                 m_refusal = REFUSAL_NONE;
@@ -2406,10 +2457,10 @@ namespace serialize
             @param bytes The number of bytes of packet data to read. IMPORTANT: the underlying allocation must extend at least 8 bytes past the end of the data, because the bit reader loads 64 bit windows at byte granularity. See BitReader for details. For an exactly sized allocation, use InitializePadded.
          */
 
-        ReadStream( const uint8_t * buffer, int64_t bytes ) : m_reader( buffer, bytes ), m_refusal( REFUSAL_NONE )
+        ReadStream( const uint8_t * buffer, int64_t bytes ) : m_reader( buffer, byte_count_fits_reader( bytes ) ? bytes : 0 ), m_refusal( REFUSAL_NONE )
         {
-            // U7: a negative byte count is caller misuse on read, refused as value_out_of_range rather than reported as nothing
-            if ( bytes < 0 )
+            // U7: same check as Initialize, including a count that is too large for the cursor
+            if ( !byte_count_fits_reader( bytes ) )
                 Fail( REFUSAL_VALUE_OUT_OF_RANGE );
         }
 
@@ -2691,6 +2742,7 @@ namespace serialize
 
         int64_t GetBytesProcessed() const
         {
+            // +7 fits. byte_count_fits_reader leaves 8 bits above the bit count, and poison uses one of them
             return ( m_reader.GetBitsRead() + 7 ) / 8;
         }
 
@@ -2998,16 +3050,16 @@ namespace serialize
             {                                                           \
                 return serialize::serialize_fail( stream, serialize::REFUSAL_VALUE_OUT_OF_RANGE ); \
             }                                                           \
-            int32_t serialize_macro_int32_value_ = 0;                   \
+            ::int32_t serialize_macro_int32_value_ = 0;                 \
             if ( Stream::IsWriting )                                    \
             {                                                           \
-                serialize_macro_int32_value_ = serialize::converted<int32_t>( \
+                serialize_macro_int32_value_ = serialize::converted< ::int32_t>( \
                     serialize::asserted_in_int64_range( value,          \
                         serialize_macro_bounds_.low, serialize_macro_bounds_.high ) ); \
             }                                                           \
             if ( !stream.SerializeInteger( serialize_macro_int32_value_, \
-                    serialize::converted<int32_t>( serialize_macro_bounds_.low ), \
-                    serialize::converted<int32_t>( serialize_macro_bounds_.high ) ) ) \
+                    serialize::converted< ::int32_t>( serialize_macro_bounds_.low ), \
+                    serialize::converted< ::int32_t>( serialize_macro_bounds_.high ) ) ) \
             {                                                           \
                 return false;                                           \
             }                                                           \
@@ -3047,10 +3099,10 @@ namespace serialize
             {                                                           \
                 return serialize::serialize_fail( stream, serialize::REFUSAL_VALUE_OUT_OF_RANGE ); \
             }                                                           \
-            int64_t serialize_macro_int64_value_ = 0;                   \
+            ::int64_t serialize_macro_int64_value_ = 0;                 \
             if ( Stream::IsWriting )                                    \
             {                                                           \
-                serialize_macro_int64_value_ = serialize::converted<int64_t>( \
+                serialize_macro_int64_value_ = serialize::converted< ::int64_t>( \
                     serialize::asserted_in_int64_range( value,          \
                         serialize_macro_bounds_.low, serialize_macro_bounds_.high ) ); \
             }                                                           \
@@ -3137,10 +3189,10 @@ namespace serialize
             }                                                           \
             if ( serialize_macro_bits_ <= 32 )                          \
             {                                                           \
-                uint32_t serialize_macro_uint32_value_ = 0;             \
+                ::uint32_t serialize_macro_uint32_value_ = 0;           \
                 if ( Stream::IsWriting )                                \
                 {                                                       \
-                    serialize_macro_uint32_value_ = serialize::converted<uint32_t>( \
+                    serialize_macro_uint32_value_ = serialize::converted< ::uint32_t>( \
                         serialize::asserted_fits_in_bits( value, serialize_macro_bits_ ) ); \
                 }                                                       \
                 if ( !stream.SerializeBits( serialize_macro_uint32_value_, serialize_macro_bits_ ) ) \
@@ -3158,13 +3210,13 @@ namespace serialize
             }                                                           \
             else                                                        \
             {                                                           \
-                uint32_t serialize_macro_hi_ = 0, serialize_macro_lo_ = 0; \
+                ::uint32_t serialize_macro_hi_ = 0, serialize_macro_lo_ = 0; \
                 if ( Stream::IsWriting )                                \
                 {                                                       \
-                    const uint64_t serialize_macro_uint64_value_ = serialize::converted<uint64_t>( \
+                    const ::uint64_t serialize_macro_uint64_value_ = serialize::converted< ::uint64_t>( \
                         serialize::asserted_fits_in_bits( value, serialize_macro_bits_ ) ); \
-                    serialize_macro_lo_ = uint32_t( serialize_macro_uint64_value_ & 0xFFFFFFFF ); \
-                    serialize_macro_hi_ = uint32_t( serialize_macro_uint64_value_ >> 32 ); \
+                    serialize_macro_lo_ = ::uint32_t( serialize_macro_uint64_value_ & 0xFFFFFFFF ); \
+                    serialize_macro_hi_ = ::uint32_t( serialize_macro_uint64_value_ >> 32 ); \
                 }                                                       \
                 if ( !stream.SerializeBits( serialize_macro_lo_, 32 ) ) \
                 {                                                       \
@@ -3176,7 +3228,7 @@ namespace serialize
                 }                                                       \
                 if ( Stream::IsReading )                                \
                 {                                                       \
-                    const uint64_t serialize_macro_ranged_value_ = ( uint64_t(serialize_macro_hi_) << 32 ) | serialize_macro_lo_; \
+                    const ::uint64_t serialize_macro_ranged_value_ = ( ::uint64_t(serialize_macro_hi_) << 32 ) | serialize_macro_lo_; \
                     if ( !serialize_decoded_bits_fit_destination( serialize_macro_ranged_value_, serialize_macro_bits_, value ) ) \
                     {                                                   \
                         return serialize::serialize_fail( stream, serialize::REFUSAL_VALUE_OUT_OF_RANGE ); \
@@ -3199,7 +3251,7 @@ namespace serialize
     #define serialize_bool( stream, value )                             \
         do                                                              \
         {                                                               \
-            uint32_t serialize_macro_uint32_bool_value_ = 0;                             \
+            ::uint32_t serialize_macro_uint32_bool_value_ = 0;                           \
             if ( Stream::IsWriting )                                    \
             {                                                           \
                 serialize_macro_uint32_bool_value_ = ( value ) ? 1 : 0;                  \
@@ -3211,6 +3263,7 @@ namespace serialize
             }                                                           \
         } while (0)
 
+#if !SERIALIZE_NO_FLOAT
     template <typename Stream> SERIALIZE_ALWAYS_INLINE bool serialize_float_internal( Stream & stream, float & value )
     {
         uint32_t int_value = 0;
@@ -3560,6 +3613,7 @@ namespace serialize
                 return false;                                                       \
             }                                                                       \
         } while (0)
+#endif // !SERIALIZE_NO_FLOAT
 
     template <typename Stream> SERIALIZE_ALWAYS_INLINE bool serialize_bytes_internal( Stream & stream, uint8_t * data, int64_t bytes )
     {
@@ -3936,7 +3990,7 @@ namespace serialize
 
     /**
         Serialize an integer relative to a previous one (read/write/measure).
-        The encoding is a ladder of one-bit flags, each answering "does the difference fit in this tier?": a difference of 1 costs a single bit, then five bounded tiers of 3, 5, 9, 13 and 17 payload bits, then an absolute tier that transmits current itself as 32 raw bits.
+        The encoding is a ladder of one-bit flags, each answering "does the difference fit in this tier?": a difference of 1 costs a single bit, then five bounded tiers of 2, 4, 8, 12 and 16 payload bits, then an absolute tier that transmits current itself as 32 raw bits.
         The sequence is strictly increasing and no wrap semantics exist: a caller with a wrapping counter unwraps it before serializing. The domain is 0 to 2^31 - 1 inclusive for both previous and current — previous is the caller's own state and never arrives off the wire, so a previous outside the domain is caller error and is asserted in checked builds.
         On read, every tier's reconstruction is checked: current is reconstructed in a width that cannot wrap, then compared against the domain and against previous, and the read is refused unless it lies in the domain and is strictly greater than previous. The absolute tier's 32 raw bits are read unsigned, so a value with the top bit set is outside the domain and is refused there. A refused read writes nothing to current and fails the stream.
         @param stream The stream object. May be a read, write or measure stream.
@@ -3982,12 +4036,12 @@ namespace serialize
         bool twoBits = false;
         if ( Stream::IsWriting )
         {
-            twoBits = difference <= 6;
+            twoBits = difference <= 5;
         }
         serialize_bool( stream, twoBits );
         if ( twoBits )
         {
-            serialize_int( stream, difference, 2, 6 );
+            serialize_int( stream, difference, 2, 5 );
             if ( Stream::IsReading )
             {
                 return serialize_int_relative_accept( stream, previous, current, int64_t( previous ) + int64_t( difference ) );
@@ -3998,12 +4052,12 @@ namespace serialize
         bool fourBits = false;
         if ( Stream::IsWriting )
         {
-            fourBits = difference <= 23;
+            fourBits = difference <= 21;
         }
         serialize_bool( stream, fourBits );
         if ( fourBits )
         {
-            serialize_int( stream, difference, 7, 23 );
+            serialize_int( stream, difference, 6, 21 );
             if ( Stream::IsReading )
             {
                 return serialize_int_relative_accept( stream, previous, current, int64_t( previous ) + int64_t( difference ) );
@@ -4014,12 +4068,12 @@ namespace serialize
         bool eightBits = false;
         if ( Stream::IsWriting )
         {
-            eightBits = difference <= 280;
+            eightBits = difference <= 277;
         }
         serialize_bool( stream, eightBits );
         if ( eightBits )
         {
-            serialize_int( stream, difference, 24, 280 );
+            serialize_int( stream, difference, 22, 277 );
             if ( Stream::IsReading )
             {
                 return serialize_int_relative_accept( stream, previous, current, int64_t( previous ) + int64_t( difference ) );
@@ -4030,12 +4084,12 @@ namespace serialize
         bool twelveBits = false;
         if ( Stream::IsWriting )
         {
-            twelveBits = difference <= 4377;
+            twelveBits = difference <= 4373;
         }
         serialize_bool( stream, twelveBits );
         if ( twelveBits )
         {
-            serialize_int( stream, difference, 281, 4377 );
+            serialize_int( stream, difference, 278, 4373 );
             if ( Stream::IsReading )
             {
                 return serialize_int_relative_accept( stream, previous, current, int64_t( previous ) + int64_t( difference ) );
@@ -4046,12 +4100,12 @@ namespace serialize
         bool sixteenBits = false;
         if ( Stream::IsWriting )
         {
-            sixteenBits = difference <= 69914;
+            sixteenBits = difference <= 69909;
         }
         serialize_bool( stream, sixteenBits );
         if ( sixteenBits )
         {
-            serialize_int( stream, difference, 4378, 69914 );
+            serialize_int( stream, difference, 4374, 69909 );
             if ( Stream::IsReading )
             {
                 return serialize_int_relative_accept( stream, previous, current, int64_t( previous ) + int64_t( difference ) );
@@ -4077,7 +4131,7 @@ namespace serialize
             // the domain is refused for that whatever its difference. The bounded tiers need no
             // such check: each one's payload range starts one past the tier above it
             const int64_t reconstructed = int64_t( value );
-            if ( reconstructed >= 0 && reconstructed <= serialize_int_relative_max && reconstructed > int64_t( previous ) && reconstructed - int64_t( previous ) <= 69914 )
+            if ( reconstructed >= 0 && reconstructed <= serialize_int_relative_max && reconstructed > int64_t( previous ) && reconstructed - int64_t( previous ) <= 69909 )
             {
                 return serialize_fail( stream, REFUSAL_NON_CANONICAL );
             }
@@ -4466,7 +4520,7 @@ namespace serialize
             }                                                                               \
             if ( serialize_macro_bits_ <= 32 )                                              \
             {                                                                               \
-                uint32_t serialize_macro_uint32_value_;                                     \
+                ::uint32_t serialize_macro_uint32_value_;                                   \
                 if ( !stream.SerializeBits( serialize_macro_uint32_value_, serialize_macro_bits_ ) ) \
                 {                                                                           \
                     return false;                                                           \
@@ -4479,8 +4533,8 @@ namespace serialize
             }                                                                               \
             else                                                                            \
             {                                                                               \
-                uint32_t serialize_macro_lo_ = 0;                                           \
-                uint32_t serialize_macro_hi_ = 0;                                           \
+                ::uint32_t serialize_macro_lo_ = 0;                                         \
+                ::uint32_t serialize_macro_hi_ = 0;                                         \
                 if ( !stream.SerializeBits( serialize_macro_lo_, 32 ) )                     \
                 {                                                                           \
                     return false;                                                           \
@@ -4490,7 +4544,7 @@ namespace serialize
                     return false;                                                           \
                 }                                                                           \
                 {                                                                           \
-                    const uint64_t serialize_macro_ranged_value_ = ( uint64_t(serialize_macro_hi_) << 32 ) | serialize_macro_lo_;      \
+                    const ::uint64_t serialize_macro_ranged_value_ = ( ::uint64_t(serialize_macro_hi_) << 32 ) | serialize_macro_lo_;  \
                     if ( !serialize_decoded_bits_fit_destination( serialize_macro_ranged_value_, serialize_macro_bits_, value ) ) \
                     {                                                                       \
                         return serialize::serialize_fail( stream, serialize::REFUSAL_VALUE_OUT_OF_RANGE ); \
@@ -4519,10 +4573,10 @@ namespace serialize
             {                                                                               \
                 return serialize::serialize_fail( stream, serialize::REFUSAL_VALUE_OUT_OF_RANGE ); \
             }                                                                               \
-            int32_t serialize_macro_int32_value_ = 0;                                       \
+            ::int32_t serialize_macro_int32_value_ = 0;                                     \
             if ( !stream.SerializeInteger( serialize_macro_int32_value_,                    \
-                    serialize::converted<int32_t>( serialize_macro_bounds_.low ),           \
-                    serialize::converted<int32_t>( serialize_macro_bounds_.high ) ) )       \
+                    serialize::converted< ::int32_t>( serialize_macro_bounds_.low ),        \
+                    serialize::converted< ::int32_t>( serialize_macro_bounds_.high ) ) )    \
             {                                                                               \
                 return false;                                                               \
             }                                                                               \
@@ -4552,7 +4606,7 @@ namespace serialize
             {                                                                               \
                 return serialize::serialize_fail( stream, serialize::REFUSAL_VALUE_OUT_OF_RANGE ); \
             }                                                                               \
-            int64_t serialize_macro_int64_value_ = 0;                                       \
+            ::int64_t serialize_macro_int64_value_ = 0;                                     \
             if ( !stream.SerializeInteger64( serialize_macro_int64_value_,                  \
                     serialize_macro_bounds_.low, serialize_macro_bounds_.high ) )           \
             {                                                                               \
@@ -4609,13 +4663,15 @@ namespace serialize
             }                                                                               \
         } while (0)
 
+#if !SERIALIZE_NO_FLOAT
     #define read_float                  serialize_float
     #define read_double                 serialize_double
+#endif // !SERIALIZE_NO_FLOAT
 
     #define read_bytes( stream, data, bytes )                                               \
         do                                                                                  \
         {                                                                                   \
-            uint8_t * serialize_macro_data_ptr_ = serialize::reinterpreted<uint8_t*>( data );                                       \
+            ::uint8_t * serialize_macro_data_ptr_ = serialize::reinterpreted< ::uint8_t*>( data );                                  \
             if ( !stream.SerializeBytes( serialize_macro_data_ptr_, bytes ) )                                \
             {                                                                               \
                 return false;                                                               \
@@ -4654,17 +4710,17 @@ namespace serialize
         {                                                                                   \
             const int serialize_macro_bits_ = serialize::bit_count( bits );                 \
             serialize_assert( serialize_macro_bits_ > 0 );                                  \
-            uint64_t serialize_macro_uint64_value_ = serialize::converted<uint64_t>(        \
+            ::uint64_t serialize_macro_uint64_value_ = serialize::converted< ::uint64_t>(   \
                 serialize::asserted_fits_in_bits( value, serialize_macro_bits_ ) );         \
             if ( serialize_macro_bits_ <= 32 )                                              \
             {                                                                               \
-                uint32_t serialize_macro_uint32_value_ = static_cast<uint32_t>( serialize_macro_uint64_value_ ); \
+                ::uint32_t serialize_macro_uint32_value_ = static_cast< ::uint32_t>( serialize_macro_uint64_value_ ); \
                 stream.SerializeBits( serialize_macro_uint32_value_, serialize_macro_bits_ ); \
             }                                                                               \
             else                                                                            \
             {                                                                               \
-                uint32_t serialize_macro_lo_ = uint32_t( serialize_macro_uint64_value_ & 0xFFFFFFFF ); \
-                uint32_t serialize_macro_hi_ = uint32_t( serialize_macro_uint64_value_ >> 32 ); \
+                ::uint32_t serialize_macro_lo_ = ::uint32_t( serialize_macro_uint64_value_ & 0xFFFFFFFF ); \
+                ::uint32_t serialize_macro_hi_ = ::uint32_t( serialize_macro_uint64_value_ >> 32 ); \
                 stream.SerializeBits( serialize_macro_lo_, 32 );                            \
                 stream.SerializeBits( serialize_macro_hi_, serialize_macro_bits_ - 32 );    \
             }                                                                               \
@@ -4686,12 +4742,12 @@ namespace serialize
                 serialize::int32_bounds( (min), (max) );                                    \
             serialize_assert( serialize_macro_bounds_.low <= serialize_macro_bounds_.high ); \
             serialize_assert( serialize_macro_bounds_.fits );                               \
-            int32_t serialize_macro_int32_value_ = serialize::converted<int32_t>(           \
+            ::int32_t serialize_macro_int32_value_ = serialize::converted< ::int32_t>(      \
                 serialize::asserted_in_int64_range( value,                                  \
                     serialize_macro_bounds_.low, serialize_macro_bounds_.high ) );          \
             stream.SerializeInteger( serialize_macro_int32_value_,                          \
-                serialize::converted<int32_t>( serialize_macro_bounds_.low ),               \
-                serialize::converted<int32_t>( serialize_macro_bounds_.high ) );            \
+                serialize::converted< ::int32_t>( serialize_macro_bounds_.low ),            \
+                serialize::converted< ::int32_t>( serialize_macro_bounds_.high ) );         \
         } while (0)
 
     /**
@@ -4710,7 +4766,7 @@ namespace serialize
                 serialize::int64_bounds( (min), (max) );                                    \
             serialize_assert( serialize_macro_bounds_.fits );                               \
             serialize_assert( serialize_macro_bounds_.low <= serialize_macro_bounds_.high ); \
-            int64_t serialize_macro_int64_value_ = serialize::converted<int64_t>(           \
+            ::int64_t serialize_macro_int64_value_ = serialize::converted< ::int64_t>(      \
                 serialize::asserted_in_int64_range( value,                                  \
                     serialize_macro_bounds_.low, serialize_macro_bounds_.high ) );          \
             stream.SerializeInteger64( serialize_macro_int64_value_,                        \
@@ -4746,12 +4802,13 @@ namespace serialize
             serialize::serialize_uint128_internal( stream, serialize_macro_uint128_value_ );                 \
         } while (0)
 
+#if !SERIALIZE_NO_FLOAT
     #define write_float( stream, value )                                                    \
         do                                                                                  \
         {                                                                                   \
             float serialize_macro_float_value_ = serialize::converted<float>( value );                                          \
-            uint32_t serialize_macro_int_value_;                                                             \
-            memcpy( reinterpret_cast<char*>( &serialize_macro_int_value_ ), &serialize_macro_float_value_, 4 );                                  \
+            ::uint32_t serialize_macro_int_value_;                                                           \
+            ::memcpy( reinterpret_cast<char*>( &serialize_macro_int_value_ ), &serialize_macro_float_value_, 4 );                                \
             /* finite only, checked after the narrowing to float: a finite double */        \
             /* above FLT_MAX narrows to an infinity, and that is what would be sent */      \
             serialize_assert( serialize::float_bits_are_finite( serialize_macro_int_value_ ) );              \
@@ -4762,16 +4819,17 @@ namespace serialize
         do                                                                                  \
         {                                                                                   \
             double serialize_macro_double_value_ = serialize::converted<double>( value );                                       \
-            uint64_t serialize_macro_int64_value_;                                                           \
-            memcpy( reinterpret_cast<char*>( &serialize_macro_int64_value_ ), &serialize_macro_double_value_, 8 );                               \
+            ::uint64_t serialize_macro_int64_value_;                                                         \
+            ::memcpy( reinterpret_cast<char*>( &serialize_macro_int64_value_ ), &serialize_macro_double_value_, 8 );                             \
             serialize_assert( serialize::double_bits_are_finite( serialize_macro_int64_value_ ) );           \
             write_bits( stream, serialize_macro_int64_value_, 64 );                                          \
         } while (0)
+#endif // !SERIALIZE_NO_FLOAT
 
     #define write_bytes( stream, data, bytes )                                              \
         do                                                                                  \
         {                                                                                   \
-            const uint8_t * serialize_macro_data_ptr_ = serialize::reinterpreted<const uint8_t*>( data );                           \
+            const ::uint8_t * serialize_macro_data_ptr_ = serialize::reinterpreted<const ::uint8_t*>( data );                       \
             stream.SerializeBytes( serialize_macro_data_ptr_, bytes );                                       \
         } while (0)
 
@@ -4780,14 +4838,14 @@ namespace serialize
         {                                                                                   \
             /* the length assertion runs on the size_t strlen returns, before it narrows */ \
             /* to int. See serialize::serialize_string_internal */                          \
-            const size_t serialize_macro_string_length_ = strlen( string );                                  \
+            const ::size_t serialize_macro_string_length_ = ::strlen( string );                              \
             serialize_assert( (buffer_size) > 0 );                                          \
-            serialize_assert( serialize_macro_string_length_ < static_cast<size_t>( buffer_size ) );                     \
+            serialize_assert( serialize_macro_string_length_ < static_cast< ::size_t>( buffer_size ) );                  \
             int serialize_macro_length_ = static_cast<int>( serialize_macro_string_length_ );                                               \
             /* the writer's contract, debug only. See serialize_string_is_valid_utf8 */     \
             serialize_assert( serialize::serialize_string_is_valid_utf8( string, serialize_macro_length_ ) );\
             write_int( stream, serialize_macro_length_, 0, (buffer_size) - 1 );                              \
-            write_bytes( stream, serialize::reinterpreted<const uint8_t*>( string ), serialize_macro_length_ );                           \
+            write_bytes( stream, serialize::reinterpreted<const ::uint8_t*>( string ), serialize_macro_length_ );                         \
         } while (0)
 
 
@@ -5029,7 +5087,11 @@ namespace serialize
         static_assert( Bits <= 64, "serialize: bits must be less than or equal to 64" );
         if ( Bits <= 32 )       // constant condition: the dead branch folds at compile time
         {
-            uint32_t value32 = uint32_t( value );
+            uint32_t value32 = 0;
+            if ( !Stream::IsReading )
+            {
+                value32 = uint32_t( value );
+            }
             if ( !stream.SerializeBits( value32, Bits ) )
             {
                 return false;
@@ -5042,8 +5104,13 @@ namespace serialize
         else
         {
             // low dword first, then the high remainder: same convention as serialize_bits and serialize_uint64
-            uint32_t lo = uint32_t( value & 0xFFFFFFFF );
-            uint32_t hi = uint32_t( value >> 32 );
+            uint32_t lo = 0;
+            uint32_t hi = 0;
+            if ( !Stream::IsReading )
+            {
+                lo = uint32_t( value & 0xFFFFFFFF );
+                hi = uint32_t( value >> 32 );
+            }
             if ( !stream.SerializeBits( lo, 32 ) )
             {
                 return false;
@@ -5074,11 +5141,11 @@ namespace serialize
     #define serialize_int_compile_time( stream, value, min, max )                           \
         do                                                                                  \
         {                                                                                   \
-            int32_t serialize_macro_int32_value_ = 0;                                                        \
+            ::int32_t serialize_macro_int32_value_ = 0;                                                      \
             if ( Stream::IsWriting )                                                        \
             {                                                                               \
-                serialize_assert( serialize::value_in_int64_range( value, int64_t( min ), int64_t( max ) ) ); \
-                serialize_macro_int32_value_ = serialize::converted<int32_t>( value );                                          \
+                serialize_assert( serialize::value_in_int64_range( value, ::int64_t( min ), ::int64_t( max ) ) ); \
+                serialize_macro_int32_value_ = serialize::converted< ::int32_t>( value );                                       \
             }                                                                               \
             if ( !serialize::SerializeIntConst<(min), (max)>( stream, serialize_macro_int32_value_ ) )       \
             {                                                                               \
@@ -5108,11 +5175,11 @@ namespace serialize
     #define serialize_int64_compile_time( stream, value, min, max )                         \
         do                                                                                  \
         {                                                                                   \
-            int64_t serialize_macro_int64_value_ = 0;                                                        \
+            ::int64_t serialize_macro_int64_value_ = 0;                                                      \
             if ( Stream::IsWriting )                                                        \
             {                                                                               \
-                serialize_assert( serialize::value_in_int64_range( value, int64_t( min ), int64_t( max ) ) ); \
-                serialize_macro_int64_value_ = serialize::converted<int64_t>( value );                                          \
+                serialize_assert( serialize::value_in_int64_range( value, ::int64_t( min ), ::int64_t( max ) ) ); \
+                serialize_macro_int64_value_ = serialize::converted< ::int64_t>( value );                                       \
             }                                                                               \
             if ( !serialize::SerializeInt64Const<(min), (max)>( stream, serialize_macro_int64_value_ ) )     \
             {                                                                               \
@@ -5141,11 +5208,11 @@ namespace serialize
     #define serialize_bits_compile_time( stream, value, bits )                              \
         do                                                                                  \
         {                                                                                   \
-            uint32_t serialize_macro_uint32_value_ = 0;                                                      \
+            ::uint32_t serialize_macro_uint32_value_ = 0;                                                    \
             if ( Stream::IsWriting )                                                        \
             {                                                                               \
                 serialize_assert( serialize::value_fits_in_bits( value, bits ) );           \
-                serialize_macro_uint32_value_ = serialize::converted<uint32_t>( value );                                        \
+                serialize_macro_uint32_value_ = serialize::converted< ::uint32_t>( value );                                     \
             }                                                                               \
             if ( !serialize::SerializeBitsConst<(bits)>( stream, serialize_macro_uint32_value_ ) )           \
             {                                                                               \
@@ -5174,11 +5241,11 @@ namespace serialize
     #define serialize_bits64_compile_time( stream, value, bits )                            \
         do                                                                                  \
         {                                                                                   \
-            uint64_t serialize_macro_uint64_value_ = 0;                                                      \
+            ::uint64_t serialize_macro_uint64_value_ = 0;                                                    \
             if ( Stream::IsWriting )                                                        \
             {                                                                               \
                 serialize_assert( serialize::value_fits_in_bits( value, bits ) );           \
-                serialize_macro_uint64_value_ = serialize::converted<uint64_t>( value );                                        \
+                serialize_macro_uint64_value_ = serialize::converted< ::uint64_t>( value );                                     \
             }                                                                               \
             if ( !serialize::SerializeBits64Const<(bits)>( stream, serialize_macro_uint64_value_ ) )         \
             {                                                                               \
@@ -5206,7 +5273,7 @@ namespace serialize
     #define serialize_bool_compile_time( stream, value )                                    \
         do                                                                                  \
         {                                                                                   \
-            uint32_t serialize_macro_uint32_bool_value_ = 0;                                                 \
+            ::uint32_t serialize_macro_uint32_bool_value_ = 0;                                               \
             if ( Stream::IsWriting )                                                        \
             {                                                                               \
                 serialize_macro_uint32_bool_value_ = ( value ) ? 1 : 0;                                      \
@@ -5581,9 +5648,11 @@ struct TestData
     bool g;
     int numItems;
     int items[MaxItems];
+#if !SERIALIZE_NO_FLOAT
     float float_value;
     float compressed_float_value;
     double double_value;
+#endif // !SERIALIZE_NO_FLOAT
     uint8_t uint8_value;
     uint16_t uint16_value;
     uint32_t uint32_value;
@@ -5619,9 +5688,11 @@ struct TestObject
         for ( int i = 0; i < data.numItems; ++i )
             data.items[i] = i + 10;
 
+#if !SERIALIZE_NO_FLOAT
         data.compressed_float_value = 2.13f;
         data.float_value = 3.1415926f;
         data.double_value = 1 / 3.0;
+#endif // !SERIALIZE_NO_FLOAT
         data.uint8_value = 123;
         data.uint16_value = 0x1234;
         data.uint32_value = 0x12345678;
@@ -5667,11 +5738,13 @@ struct TestObject
         for ( int i = 0; i < data.numItems; ++i )
             serialize_bits( stream, data.items[i], 8 );
 
+#if !SERIALIZE_NO_FLOAT
         serialize_float( stream, data.float_value );
 
         serialize_compressed_float( stream, data.compressed_float_value, 0, 10, 0.01 );
 
         serialize_double( stream, data.double_value );
+#endif // !SERIALIZE_NO_FLOAT
 
         serialize_uint8( stream, data.uint8_value );
         serialize_uint16( stream, data.uint16_value );
@@ -5797,6 +5870,7 @@ bool ReadFunction( serialize::ReadStream & readStream )
         serialize_check( value == ( ( serialize::uint128_t( 0x0123456789ABCDEFULL ) << 64 ) | 0xFEDCBA9876543210ULL ) );
     }
 
+#if !SERIALIZE_NO_FLOAT
     {
         float value;
         read_float( readStream, value );
@@ -5808,6 +5882,7 @@ bool ReadFunction( serialize::ReadStream & readStream )
         read_double( readStream, value );
         serialize_check( value == 1000000000.0 );
     }
+#endif // !SERIALIZE_NO_FLOAT
 
     {
         char value[5];
@@ -5897,8 +5972,10 @@ struct WireIdenticalFields
     int64_t fixed_value;
     int64_t fixed_degenerate_value;
     serialize::uint128_t uint128_value;
+#if !SERIALIZE_NO_FLOAT
     float float_value;
     double double_value;
+#endif // !SERIALIZE_NO_FLOAT
     uint8_t bytes_value[7];
     char string_value[16];
     WireIdenticalObject object_value;
@@ -5926,8 +6003,10 @@ struct WireIdenticalFields
         fixed_value = int64_t( 12345 ) * 65536 + 32768;
         fixed_degenerate_value = int64_t( 7 ) * 65536;
         uint128_value = ( serialize::uint128_t( 0x0123456789ABCDEFULL ) << 64 ) | 0xFEDCBA9876543210ULL;
+#if !SERIALIZE_NO_FLOAT
         float_value = 3.1415926f;
         double_value = -0.0;
+#endif // !SERIALIZE_NO_FLOAT
         for ( int i = 0; i < (int) sizeof( bytes_value ); i++ )
             bytes_value[i] = (uint8_t) ( 0x30 + i * 37 );
         memset( string_value, 0, sizeof( string_value ) );
@@ -5981,8 +6060,10 @@ template <typename Stream> bool wire_identical_unified( Stream & stream, WireIde
     serialize_fixed( stream, f.fixed_value, 48, 16, -100000, +100000 );
     serialize_fixed( stream, f.fixed_degenerate_value, 48, 16, 7, 7 );
     serialize_uint128( stream, f.uint128_value );
+#if !SERIALIZE_NO_FLOAT
     serialize_float( stream, f.float_value );
     serialize_double( stream, f.double_value );
+#endif // !SERIALIZE_NO_FLOAT
     serialize_bytes( stream, f.bytes_value, (int) sizeof( f.bytes_value ) );
     serialize_string( stream, f.string_value, (int) sizeof( f.string_value ) );
     serialize_align( stream );
@@ -6013,8 +6094,10 @@ static void wire_identical_split( serialize::WriteStream & stream, WireIdentical
     write_fixed( stream, f.fixed_value, 48, 16, -100000, +100000 );
     write_fixed( stream, f.fixed_degenerate_value, 48, 16, 7, 7 );
     write_uint128( stream, f.uint128_value );
+#if !SERIALIZE_NO_FLOAT
     write_float( stream, f.float_value );
     write_double( stream, f.double_value );
+#endif // !SERIALIZE_NO_FLOAT
     write_bytes( stream, f.bytes_value, (int) sizeof( f.bytes_value ) );
     write_string( stream, f.string_value, (int) sizeof( f.string_value ) );
     write_align( stream );
@@ -6082,8 +6165,10 @@ inline void test_read_write()
         serialize::uint128_t big_value = ( serialize::uint128_t( 0x0123456789ABCDEFULL ) << 64 ) | 0xFEDCBA9876543210ULL;
         write_uint128( writeStream, big_value );
 
+#if !SERIALIZE_NO_FLOAT
         write_float( writeStream, 100.0f );
         write_double( writeStream, 1000000000.0f );
+#endif // !SERIALIZE_NO_FLOAT
 
         char data[5] = { 1, 2, 3, 4, 5 };
         write_bytes( writeStream, data, 5 );
@@ -6672,7 +6757,7 @@ inline void test_int_relative_validation()
     // result leaves the domain. previous sits at the top of the domain, so each tier's smallest
     // legal difference already runs past it: the read must fail and write nothing, never wrap
     {
-        const int differences[] = { 1, 2, 7, 24, 281, 4378 };        // the one-bit tier, then the five bounded tiers
+        const int differences[] = { 1, 2, 6, 22, 278, 4374 };        // the one-bit tier, then the five bounded tiers
 
         for ( int d = 0; d < (int) ( sizeof(differences) / sizeof(differences[0]) ); d++ )
         {
@@ -6746,8 +6831,8 @@ inline void test_int_relative_non_canonical()
     const Case cases[] =
     {
         { 100, 101, serialize::REFUSAL_NON_CANONICAL },                     // the one-bit tier's difference
-        { 100, 100 + 69914, serialize::REFUSAL_NON_CANONICAL },             // the last bounded tier's top
-        { 100, 100 + 69915, serialize::REFUSAL_NONE },                      // the first difference only absolute carries
+        { 100, 100 + 69909, serialize::REFUSAL_NON_CANONICAL },             // the last bounded tier's top
+        { 100, 100 + 69910, serialize::REFUSAL_NONE },                      // the first difference only absolute carries
         { 100, 100, serialize::REFUSAL_VALUE_OUT_OF_RANGE },                // not increasing: the domain rule first
         { 2147483647 - 5, 2147483648u, serialize::REFUSAL_VALUE_OUT_OF_RANGE }, // outside the domain, though the difference is small
     };
@@ -6788,7 +6873,7 @@ inline void test_int_relative_non_canonical()
     }
 
     // every difference a writer emits round trips, and every one reads back from exactly the bytes written
-    const int32_t differences[] = { 1, 2, 6, 7, 23, 24, 280, 281, 4377, 4378, 69914, 69915, 1000000 };
+    const int32_t differences[] = { 1, 2, 5, 6, 21, 22, 277, 278, 4373, 4374, 69909, 69910, 1000000 };
     for ( int i = 0; i < (int) ( sizeof( differences ) / sizeof( differences[0] ) ); i++ )
     {
         uint8_t buffer[16];
@@ -6803,6 +6888,42 @@ inline void test_int_relative_non_canonical()
         serialize_check( value == current );
         serialize_check( readStream.SerializeEnd() );
     }
+}
+
+inline void test_int_relative_tiers()
+{
+    // STANDARD.md, "int_relative": each bounded tier holds exactly a power of two values, so its payload
+    // wastes no bit. Every difference up to the first absolute one costs exactly its tier's width, on the
+    // write and the measure, and round trips. One value too many in any tier costs that tier a bit
+    // (format 2.0 did, in all five), and one too few moves its neighbour, so either goes red here.
+    struct Tier { int32_t last; int bits; };
+    const Tier tiers[] = { { 1, 1 }, { 5, 4 }, { 21, 7 }, { 277, 12 }, { 4373, 17 }, { 69909, 22 }, { 69910, 38 } };
+    int tier = 0;
+    int wrong = 0;
+    for ( int32_t difference = 1; difference <= 69910; difference++ )
+    {
+        if ( difference > tiers[tier].last )
+            tier++;
+        uint8_t buffer[16];
+        memset( buffer, 0, sizeof( buffer ) );
+        const int32_t previous = 1000;
+        int32_t current = previous + difference;
+        serialize::WriteStream writeStream( buffer, 8 );
+        if ( !serialize::serialize_int_relative_internal( writeStream, previous, current ) )
+            wrong++;
+        writeStream.Flush();
+        serialize::MeasureStream measureStream;
+        if ( !serialize::serialize_int_relative_internal( measureStream, previous, current ) )
+            wrong++;
+        if ( writeStream.GetBitsProcessed() != tiers[tier].bits || measureStream.GetBitsProcessed() != tiers[tier].bits )
+            wrong++;
+        serialize::ReadStream readStream( buffer, writeStream.GetBytesProcessed() );
+        int32_t value = 0;
+        if ( !serialize::serialize_int_relative_internal( readStream, previous, value ) || value != current || !readStream.SerializeEnd() )
+            wrong++;
+    }
+    serialize_check( wrong == 0 );
+    serialize_check( tier == 6 );
 }
 
 inline void test_refusal_reasons()
@@ -6902,12 +7023,14 @@ inline void test_wide_integers_exact()
         serialize_check( read_signed == signed_value );
         serialize_check( readStream.SerializeEnd() );
 
+#if !SERIALIZE_NO_FLOAT
         // REVERSED WITNESS: a reader that carried the value through a double reads something else
         // at 2^53 + 1, 2^63 - 1 and 2^64 - 1. The powers of two survive the trip, which is why the
         // edges come in threes: a vector at a power of two alone cannot fail a double backed port
         const double through_double = double( unsigned_edges[i] );
         const bool survives = through_double < 18446744073709551616.0 && uint64_t( through_double ) == unsigned_edges[i];
         serialize_check( survives == ( i == 0 || i == 1 || i == 4 ) );
+#endif // !SERIALIZE_NO_FLOAT
     }
 
     // the 128 bit extremes, ranged and raw
@@ -7703,6 +7826,7 @@ inline void test_uniform_rules()
         serialize_check( wideMacro.GetRefusal() == serialize::REFUSAL_VALUE_OUT_OF_RANGE );
     }
 
+#if !SERIALIZE_NO_FLOAT
     // U16: compressed_float precomputed constants that are not what the params derive refuse on read.
     // 11 bits for max_integer_value 1000 (which derives 10) would read a field of the wrong width
     {
@@ -7739,6 +7863,7 @@ inline void test_uniform_rules()
             serialize_check( stream.GetRefusal() == serialize::REFUSAL_VALUE_OUT_OF_RANGE );
         }
     }
+#endif // !SERIALIZE_NO_FLOAT
 
     // U14: a refusal with no reason, or one outside the closed list, records rejected on a read stream.
     // Before this, a release build recorded none, and the next read relabelled the refusal past_end
@@ -8149,6 +8274,7 @@ inline void test_read_stream_bits_remaining()
     }
 }
 
+#if !SERIALIZE_NO_FLOAT
 inline void test_compressed_float_validation()
 {
     // a malicious packet can encode integer values above maxIntegerValue in the bit headroom. reads must reject them.
@@ -8202,6 +8328,7 @@ inline void test_compressed_float_validation()
     }
 #endif // #if defined( NDEBUG )
 }
+#endif // !SERIALIZE_NO_FLOAT
 
 #if defined( SERIALIZE_DEBUG ) && ( defined( __unix__ ) || defined( __APPLE__ ) )
 
@@ -8259,6 +8386,7 @@ inline void serialize_test_die_without_assert()
     raise( SIGTERM );
 }
 
+#if !SERIALIZE_NO_FLOAT
 inline void serialize_test_write_non_finite_declaration()
 {
     // delta = max - min overflows float32 to +Inf: a non-conforming declaration
@@ -8299,9 +8427,11 @@ inline void serialize_test_precomputed_inconsistent_bits()
     float value = 5.0f;
     serialize::serialize_compressed_float_precomputed_internal( writeStream, value, 1000, 11, 10.0f, 0.0f );
 }
+#endif // !SERIALIZE_NO_FLOAT
 
 #endif // #if defined( SERIALIZE_DEBUG ) && ( defined( __unix__ ) || defined( __APPLE__ ) )
 
+#if !SERIALIZE_NO_FLOAT
 inline void test_compressed_float_non_finite_asserts()
 {
     // STANDARD.md, compressed_float (adopted 2026-08-15): a declaration whose delta or
@@ -8316,18 +8446,22 @@ inline void test_compressed_float_non_finite_asserts()
     // skip is not information — the suite prints test names and failures only.
 #endif // #if defined( SERIALIZE_DEBUG ) && ( defined( __unix__ ) || defined( __APPLE__ ) )
 }
+#endif // !SERIALIZE_NO_FLOAT
 
 inline void test_assert_death_is_recognized()
 {
     // a child that dies on a signal other than an assertion must not be counted as one
 #if defined( SERIALIZE_DEBUG ) && ( defined( __unix__ ) || defined( __APPLE__ ) )
     serialize_check( serialize_test_assert_fires( serialize_test_die_without_assert, NULL ) == false );
+#if !SERIALIZE_NO_FLOAT
     serialize_check( serialize_test_assert_fires( serialize_test_write_non_finite_value, "float_is_finite( value )" ) == true );
+#endif // !SERIALIZE_NO_FLOAT
 #else
     // silently skipped: needs an assert-enabled build and fork.
 #endif // #if defined( SERIALIZE_DEBUG ) && ( defined( __unix__ ) || defined( __APPLE__ ) )
 }
 
+#if !SERIALIZE_NO_FLOAT
 inline void test_compressed_float_precomputed_asserts()
 {
     // the precomputed entry point carries the same write-side contract as
@@ -8386,6 +8520,7 @@ inline void test_compressed_float_precomputed_validation()
         serialize_check( value == 10.0f );                  // 1000 / 1000 * 10 + 0: exact at the top of the range
     }
 }
+#endif // !SERIALIZE_NO_FLOAT
 
 // Fixed point test helpers. Every configuration in the matrix runs the same case list, and every
 // round trip also runs the measure stream and requires exact agreement with the write stream:
@@ -10357,6 +10492,71 @@ inline void test_compile_time_bits_validation()
         uint64_t value = 0;
         serialize_check( serialize::SerializeBits64Const<48>( readStream, value ) == false );
     }
+
+    // a direct read into an uninitialised destination, at 32 bits or fewer and above 32 bits
+    {
+        uint8_t buffer[16 + 8] = { 0 };         // + 8: read buffer allocations extend 8 bytes past the data
+        {
+            serialize::WriteStream writeStream( buffer, 16 );
+            uint64_t narrow_in = 0xABCDEULL;
+            uint64_t wide_in = 0x123456789ABCULL;
+            serialize_check( serialize::SerializeBits64Const<20>( writeStream, narrow_in ) );
+            serialize_check( serialize::SerializeBits64Const<48>( writeStream, wide_in ) );
+            writeStream.Flush();
+        }
+
+        serialize::ReadStream readStream( buffer, 16 );
+        uint64_t narrow;
+        uint64_t wide;
+        serialize_check( serialize::SerializeBits64Const<20>( readStream, narrow ) );
+        serialize_check( serialize::SerializeBits64Const<48>( readStream, wide ) );
+        serialize_check( narrow == 0xABCDEULL );
+        serialize_check( wide == 0x123456789ABCULL );
+    }
+
+    // a read hands the stream zeroed groups: nothing is derived from the destination's prior contents
+    {
+        struct GroupProbeStream
+        {
+            enum { IsWriting = 0 };
+            enum { IsReading = 1 };
+            bool SerializeBits( uint32_t & group, int bits )
+            {
+                serialize_check( numGroups < 2 );
+                seen[numGroups++] = group;
+                group = 1;
+                (void) bits;
+                return true;
+            }
+            uint32_t seen[2] = { 0xFFFFFFFFU, 0xFFFFFFFFU };
+            int numGroups = 0;
+        };
+
+        GroupProbeStream narrowStream;
+        uint64_t narrow = 0xFFFFFFFFFFFFFFFFULL;
+        serialize_check( serialize::SerializeBits64Const<20>( narrowStream, narrow ) );
+        serialize_check( narrowStream.numGroups == 1 );
+        serialize_check( narrowStream.seen[0] == 0 );
+        serialize_check( narrow == 1 );
+
+        GroupProbeStream wideStream;
+        uint64_t wide = 0xFFFFFFFFFFFFFFFFULL;
+        serialize_check( serialize::SerializeBits64Const<48>( wideStream, wide ) );
+        serialize_check( wideStream.numGroups == 2 );
+        serialize_check( wideStream.seen[0] == 0 );
+        serialize_check( wideStream.seen[1] == 0 );
+        serialize_check( wide == ( ( uint64_t(1) << 32 ) | 1 ) );
+    }
+
+    // a truncated multi-group read leaves an initialised destination unchanged
+    {
+        uint8_t buffer[4 + 8] = { 0 };
+
+        serialize::ReadStream readStream( buffer, 4 );
+        uint64_t value = 0xDEADBEEFCAFEF00DULL;
+        serialize_check( serialize::SerializeBits64Const<48>( readStream, value ) == false );
+        serialize_check( value == 0xDEADBEEFCAFEF00DULL );
+    }
 }
 
 template <typename Stream, typename T> bool serialize_int_compile_time_dest( Stream & stream, T & value )
@@ -10654,9 +10854,16 @@ struct GoldenWireData
     int32_t int_small;
     int32_t int_full;
     bool flag;
+#if !SERIALIZE_NO_FLOAT
     float float_value;
     float compressed_float_value;
     double double_value;
+#else
+    // Keep the same packet layout and golden bytes without interpreting these fields.
+    uint32_t raw32;
+    uint32_t code10;
+    uint64_t raw64;
+#endif // !SERIALIZE_NO_FLOAT
     uint8_t uint8_value;
     uint16_t uint16_value;
     uint32_t uint32_value;
@@ -10684,9 +10891,16 @@ inline void GoldenWireInit( GoldenWireData & data )
     data.int_small = -37;
     data.int_full = -123456789;
     data.flag = true;
+#if !SERIALIZE_NO_FLOAT
     data.float_value = 3.1415926f;
     data.compressed_float_value = 5.0f;
     data.double_value = 1.0 / 3.0;
+#else
+    // Opaque bits 112..217 of golden_wire_bytes, in stream order.
+    data.raw32 = 0x40490FDAu;
+    data.code10 = 500;
+    data.raw64 = 0x3FD5555555555555ULL;
+#endif // !SERIALIZE_NO_FLOAT
     data.uint8_value = 0x7F;
     data.uint16_value = 0x1234;
     data.uint32_value = 0x12345678;
@@ -10718,9 +10932,15 @@ template <typename Stream> bool GoldenWireSerialize( Stream & stream, GoldenWire
     serialize_int( stream, data.int_small, -100, +100 );
     serialize_int( stream, data.int_full, INT32_MIN, INT32_MAX );
     serialize_bool( stream, data.flag );
+#if !SERIALIZE_NO_FLOAT
     serialize_float( stream, data.float_value );
     serialize_compressed_float( stream, data.compressed_float_value, 0.0f, 10.0f, 0.01f );
     serialize_double( stream, data.double_value );
+#else
+    serialize_bits( stream, data.raw32, 32 );
+    serialize_bits( stream, data.code10, 10 );
+    serialize_bits( stream, data.raw64, 64 );
+#endif // !SERIALIZE_NO_FLOAT
     serialize_uint8( stream, data.uint8_value );
     serialize_uint16( stream, data.uint16_value );
     serialize_uint32( stream, data.uint32_value );
@@ -10748,7 +10968,7 @@ static const uint8_t golden_wire_bytes[] =
     0x5D, 0xDA, 0xF7, 0xE6, 0xD5, 0x77, 0xDF, 0x56, 0xEF, 0x9F, 0x75, 0x19,
     0x52, 0xBC, 0xDA, 0x0F, 0x49, 0x40, 0xF4, 0x55, 0x55, 0x55, 0x55, 0x55,
     0x55, 0x55, 0xFF, 0xFC, 0xD1, 0x48, 0xE0, 0x59, 0xD1, 0x48, 0xC0, 0x7B,
-    0xF3, 0x6A, 0xE2, 0x59, 0xD1, 0x48, 0x84, 0xB7, 0x06, 0xDE, 0xAD, 0xBE,
+    0xF3, 0x6A, 0xE2, 0x59, 0xD1, 0x48, 0x84, 0xBA, 0x06, 0xDE, 0xAD, 0xBE,
     0xEF, 0xCA, 0xFE, 0x01, 0x06, 0x67, 0x6F, 0x6C, 0x64, 0x65, 0x6E, 0x06,
     0xE7, 0xA2, 0x81, 0xE7, 0x9F, 0xB3, 0xC0, 0x60, 0x00, 0x80, 0xA2, 0x7C,
     0xFC, 0xEC, 0x26, 0xCB, 0xFF, 0xFF, 0x4B, 0x1D, 0x1F, 0xEF, 0xD2, 0x1A,
@@ -10790,9 +11010,15 @@ inline void test_golden_wire_format()
         serialize_check( data.int_small == expected.int_small );
         serialize_check( data.int_full == expected.int_full );
         serialize_check( data.flag == expected.flag );
+#if !SERIALIZE_NO_FLOAT
         serialize_check( data.float_value == expected.float_value );
         serialize_check( fabs( data.compressed_float_value - expected.compressed_float_value ) <= 0.01f );
         serialize_check( data.double_value == expected.double_value );
+#else
+        serialize_check( data.raw32 == expected.raw32 );
+        serialize_check( data.code10 == expected.code10 );
+        serialize_check( data.raw64 == expected.raw64 );
+#endif // !SERIALIZE_NO_FLOAT
         serialize_check( data.uint8_value == expected.uint8_value );
         serialize_check( data.uint16_value == expected.uint16_value );
         serialize_check( data.uint32_value == expected.uint32_value );
@@ -10994,6 +11220,7 @@ inline void test_past_end_poison()
 }
 
 
+#if !SERIALIZE_NO_FLOAT
 // ---------------------------------------------------------------------------------------
 // Does THIS build actually fuse, and does it fuse ACROSS statements?
 //
@@ -11142,6 +11369,7 @@ inline bool serialize_test_fp_barrier_holds()
     }
     return true;
 }
+#endif // !SERIALIZE_NO_FLOAT
 
 // The -ffp-contract=on build exists to certify statement-local contraction. Where the
 // compiler instead produces cross-statement contraction, that build cannot exercise the
@@ -11157,6 +11385,7 @@ inline int serialize_test_fp_contract_on_skip_return_code( bool crosses_statemen
 #endif
 }
 
+#if !SERIALIZE_NO_FLOAT
 // The caption for this build, so the two runs CMake performs are telling apart in a CI log.
 // CMakeLists.txt defines it on the -ffp-contract=on target; the default covers a hand build
 // and says nothing it cannot know.
@@ -12340,6 +12569,7 @@ inline void test_compressed_float_decode_is_finite()
         serialize_check( serialize::float_bits_are_finite( value_bits ) );
     }
 }
+#endif // !SERIALIZE_NO_FLOAT
 
 // Conformance vectors for the zero-count and unaligned bytes paths (STANDARD.md, "bytes —
 // count may be zero", ratified 2026-08-15 from the #56 re-audit). Additive pins. Each one
@@ -12616,6 +12846,7 @@ inline void test_measure_bound()
         serialize_check( measureStream.GetBitsProcessed() >= writeStream.GetBitsProcessed() );
     }
 
+#if !SERIALIZE_NO_FLOAT
     {
         float float_values[5];
         double double_values[2];
@@ -12627,6 +12858,7 @@ inline void test_measure_bound()
         serialize_check( GoldenFloatSerialize( measureStream, float_values, double_values ) == true );
         serialize_check( measureStream.GetBitsProcessed() >= 5 * 32 + 2 * 64 );     // no aligns: exact, and still a bound
     }
+#endif // !SERIALIZE_NO_FLOAT
 
     {
         uint32_t head = 5;
@@ -12856,6 +13088,7 @@ template <typename Stream> bool write_bits_value_macro_local( Stream & stream, u
     return true;
 }
 
+#if !SERIALIZE_NO_FLOAT
 template <typename Stream> bool read_float_macro_local( Stream & stream, float & value )
 {
     read_float( stream, value );
@@ -12879,6 +13112,7 @@ template <typename Stream> bool write_double_macro_local( Stream & stream, doubl
     write_double( stream, double_value );
     return true;
 }
+#endif // !SERIALIZE_NO_FLOAT
 
 template <typename Stream> bool write_int_relative_macro_local( Stream & stream, int & previous, int & current_value )
 {
@@ -12937,8 +13171,10 @@ struct MacroLocalNamesPacket
     serialize::int128_t int128_value;
     uint32_t uint32_value;
     bool uint32_bool_value;
+#if !SERIALIZE_NO_FLOAT
     float float_value;
     double double_value;
+#endif // !SERIALIZE_NO_FLOAT
 
     template <typename Stream> bool Serialize( Stream & stream )
     {
@@ -12949,8 +13185,10 @@ struct MacroLocalNamesPacket
         serialize_int128( stream, int128_value, -1000000, 1000000 );
         serialize_bits( stream, uint32_value, 32 );
         serialize_bool( stream, uint32_bool_value );
+#if !SERIALIZE_NO_FLOAT
         serialize_float( stream, float_value );
         serialize_double( stream, double_value );
+#endif // !SERIALIZE_NO_FLOAT
         return true;
     }
 };
@@ -13014,8 +13252,10 @@ inline void test_macro_local_names()
         source.int128_value = serialize::int128_t( 123456 );
         source.uint32_value = 0xDEADBEEFu;
         source.uint32_bool_value = true;
+#if !SERIALIZE_NO_FLOAT
         source.float_value = 1.25f;
         source.double_value = 1.0 / 3.0;
+#endif // !SERIALIZE_NO_FLOAT
 
         serialize::WriteStream write_stream( buffer, (int64_t) sizeof( buffer ) );
         serialize_check( source.Serialize( write_stream ) == true );
@@ -13029,8 +13269,10 @@ inline void test_macro_local_names()
         target.int128_value = serialize::int128_t( 5 );
         target.uint32_value = 6;
         target.uint32_bool_value = false;
+#if !SERIALIZE_NO_FLOAT
         target.float_value = 0.0f;
         target.double_value = 0.0;
+#endif // !SERIALIZE_NO_FLOAT
 
         serialize::ReadStream read_stream( buffer, write_stream.GetBytesProcessed() );
         serialize_check( target.Serialize( read_stream ) == true );
@@ -13041,8 +13283,10 @@ inline void test_macro_local_names()
         serialize_check( target.int128_value == source.int128_value );
         serialize_check( target.uint32_value == source.uint32_value );
         serialize_check( target.uint32_bool_value == source.uint32_bool_value );
+#if !SERIALIZE_NO_FLOAT
         serialize_check( target.float_value == source.float_value );
         serialize_check( target.double_value == source.double_value );
+#endif // !SERIALIZE_NO_FLOAT
     }
 
 #if defined( SERIALIZE_HAS_COMPILE_TIME_SURFACE )
@@ -13175,6 +13419,7 @@ inline void test_macro_local_names()
         serialize_check( uint64_value == expected );
     }
 
+#if !SERIALIZE_NO_FLOAT
     {
         const float expected = -3.5f;
         float float_value = expected;
@@ -13202,6 +13447,7 @@ inline void test_macro_local_names()
         serialize_check( read_double_macro_local( read_stream, read_value ) == true );
         serialize_check( read_value == expected );
     }
+#endif // !SERIALIZE_NO_FLOAT
 
     {
         const int expected = 100;
@@ -13301,13 +13547,14 @@ inline void test_fp_contract_on_skip_return_code()
 #define SERIALIZE_RUN_TEST( test_function )                                 \
     do                                                                      \
     {                                                                       \
-        printf( #test_function "\n" );                                      \
+        ::printf( #test_function "\n" );                                    \
         test_function();                                                    \
     }                                                                       \
     while (0)
 
 inline void serialize_test()
 {
+#if !SERIALIZE_NO_FLOAT
     const bool fp_contraction_live = serialize_test_fp_contraction_is_live();
     const bool fp_contraction_crosses_statements = serialize_test_fp_contraction_crosses_statements();
     const int fp_contract_on_skip_return_code =
@@ -13374,6 +13621,7 @@ inline void serialize_test()
                 "the wire cannot be conformant. Rebuild with -ffp-contract=off.\n\n" );
         SerializeCheckHandler( "SERIALIZE_FLOAT_FORCE_ROUND does not hold on this toolchain", __FUNCTION__, __FILE__, __LINE__ );
     }
+#endif // !SERIALIZE_NO_FLOAT
 
     // while ( 1 )
     {
@@ -13400,6 +13648,7 @@ inline void serialize_test()
         SERIALIZE_RUN_TEST( test_string_read_validation );
         SERIALIZE_RUN_TEST( test_int_relative_validation );
     SERIALIZE_RUN_TEST( test_int_relative_non_canonical );
+    SERIALIZE_RUN_TEST( test_int_relative_tiers );
     SERIALIZE_RUN_TEST( test_refusal_reasons );
     SERIALIZE_RUN_TEST( test_wide_integers_exact );
     SERIALIZE_RUN_TEST( test_read_stream_failure_is_terminal );
@@ -13409,16 +13658,22 @@ inline void serialize_test()
     SERIALIZE_RUN_TEST( test_copy_string );
         SERIALIZE_RUN_TEST( test_read_stream_initialize_padded );
         SERIALIZE_RUN_TEST( test_read_stream_bits_remaining );
+#if !SERIALIZE_NO_FLOAT
         SERIALIZE_RUN_TEST( test_compressed_float_validation );
         SERIALIZE_RUN_TEST( test_compressed_float_top_of_range_clamp );
+#endif // !SERIALIZE_NO_FLOAT
 #if defined( SERIALIZE_DEBUG ) && ( defined( __unix__ ) || defined( __APPLE__ ) )
         SERIALIZE_RUN_TEST( test_assert_death_is_recognized );
+#if !SERIALIZE_NO_FLOAT
         SERIALIZE_RUN_TEST( test_compressed_float_non_finite_asserts );
+#endif // !SERIALIZE_NO_FLOAT
 #endif
+#if !SERIALIZE_NO_FLOAT
         SERIALIZE_RUN_TEST( test_compressed_float_precomputed_validation );
 #if defined( SERIALIZE_DEBUG ) && ( defined( __unix__ ) || defined( __APPLE__ ) )
         SERIALIZE_RUN_TEST( test_compressed_float_precomputed_asserts );
 #endif
+#endif // !SERIALIZE_NO_FLOAT
         SERIALIZE_RUN_TEST( test_serialize_fixed );
         SERIALIZE_RUN_TEST( test_serialize_fixed_validation );
         SERIALIZE_RUN_TEST( test_serialize_fixed_matches_int64 );
@@ -13448,6 +13703,7 @@ inline void serialize_test()
         SERIALIZE_RUN_TEST( test_golden_wire_format );
         SERIALIZE_RUN_TEST( test_end_of_stream );
         SERIALIZE_RUN_TEST( test_past_end_poison );
+#if !SERIALIZE_NO_FLOAT
         SERIALIZE_RUN_TEST( test_compressed_float_conformance_nonzero_min );
         SERIALIZE_RUN_TEST( test_compressed_float_conformance_writer_fusion );
         SERIALIZE_RUN_TEST( test_compressed_float_precomputed_conformance );
@@ -13457,6 +13713,7 @@ inline void serialize_test()
         SERIALIZE_RUN_TEST( test_compressed_float_intermediates_are_float32 );
         SERIALIZE_RUN_TEST( test_float_non_finite_refused );
         SERIALIZE_RUN_TEST( test_compressed_float_decode_is_finite );
+#endif // !SERIALIZE_NO_FLOAT
         SERIALIZE_RUN_TEST( test_golden_zero_length_bytes );
         SERIALIZE_RUN_TEST( test_zero_length_bytes_null_buffer );
         SERIALIZE_RUN_TEST( test_golden_zero_length_string );

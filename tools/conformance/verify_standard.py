@@ -58,12 +58,13 @@ def sint(r, lo, hi):
     return v
 
 def relative(r, prev):
+    """serialize/STANDARD.md, 'int_relative', format 2.1."""
     if r.bits(1): return prev + 1
-    if r.bits(1): return prev + sint(r, 2, 6)
-    if r.bits(1): return prev + sint(r, 7, 23)
-    if r.bits(1): return prev + sint(r, 24, 280)
-    if r.bits(1): return prev + sint(r, 281, 4377)
-    return prev + r.bits(32)
+    for lo, hi in ((2, 5), (6, 21), (22, 277), (278, 4373), (4374, 69909)):
+        if r.bits(1): return prev + sint(r, lo, hi)
+    current = r.bits(32)                             # the absolute tier carries current itself
+    if not (prev + 69909 < current < 2**31): raise ValueError(f"absolute tier carries {current} after {prev}")
+    return current
 
 def sequence_relative(r, prev):
     """STANDARD.md, 'serialize_sequence_relative'."""
