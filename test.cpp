@@ -5590,6 +5590,113 @@ void test_server_client_disconnect_reason()
     server.Stop();
 }
 
+// The adapter can ask who the client was from inside OnServerClientDisconnected, whatever ended the
+// connection. Stopping the server is one of the ways.
+
+class DisconnectQueryAdapter : public TestAdapter
+{
+public:
+
+    DisconnectQueryAdapter() : m_server( NULL ), m_numDisconnects( 0 ), m_clientId( 0 ), m_userData( 0 ), m_hasAddress( false ), m_connected( true ), m_numConnected( -1 ) {}
+
+    void OnServerClientDisconnected( int clientIndex ) YOJIMBO_OVERRIDE
+    {
+        ++m_numDisconnects;
+        m_clientId = m_server->GetClientId( clientIndex );
+        const uint8_t * userData = m_server->GetClientUserData( clientIndex );
+        m_userData = userData ? userData[0] : 0;
+        m_hasAddress = m_server->GetClientAddress( clientIndex ) != NULL;
+        m_connected = m_server->IsClientConnected( clientIndex );
+        m_numConnected = m_server->GetNumConnectedClients();
+        m_server->Stop();       // the server may be stopping already. this does nothing then
+    }
+
+    Server * m_server;
+    int m_numDisconnects;
+    uint64_t m_clientId;
+    uint8_t m_userData;
+    bool m_hasAddress;
+    bool m_connected;
+    int m_numConnected;
+};
+
+void test_server_stop_client_can_be_queried_in_disconnect_callback()
+{
+    const uint64_t clientId = 0x1122334455667788ULL;
+
+    double time = 100.0;
+
+    ClientServerConfig config;
+
+    uint8_t privateKey[KeyBytes];
+    memset( privateKey, 0, KeyBytes );
+
+    DisconnectQueryAdapter serverAdapter;
+
+    Server server( GetDefaultAllocator(), privateKey, TestServerAddress(), config, serverAdapter, time );
+
+    serverAdapter.m_server = &server;
+
+    check( server.Start( 2 ) );
+
+    // a loopback client, which stops the same way
+
+    uint8_t userData[NETCODE_USER_DATA_BYTES];
+    memset( userData, 0x5A, sizeof( userData ) );
+
+    server.ConnectLoopbackClient( 0, clientId, userData );
+
+    check( server.IsClientConnected( 0 ) );
+
+    server.Stop();
+
+    check( !server.IsRunning() );
+    check( serverAdapter.m_numDisconnects == 1 );
+    check( serverAdapter.m_clientId == clientId );
+    check( serverAdapter.m_userData == 0x5A );
+    check( serverAdapter.m_hasAddress );
+    check( !serverAdapter.m_connected );
+    check( serverAdapter.m_numConnected == 0 );
+
+    // a client over the network
+
+    check( server.Start( 2 ) );
+
+    Address serverAddress = server.GetAddress();
+
+    Client client( GetDefaultAllocator(), TestClientAddress(), config, adapter, time );
+
+    check( client.InsecureConnect( privateKey, clientId + 1, serverAddress ) );
+
+    for ( int i = 0; i < 10000; ++i )
+    {
+        Client * clients[] = { &client };
+        Server * servers[] = { &server };
+
+        PumpClientServerUpdate( time, clients, 1, servers, 1 );
+
+        if ( client.ConnectionFailed() )
+            break;
+
+        if ( client.IsConnected() && server.GetNumConnectedClients() == 1 )
+            break;
+    }
+
+    check( client.IsConnected() );
+    check( server.IsClientConnected( 0 ) );
+
+    server.Stop();
+
+    check( !server.IsRunning() );
+    check( serverAdapter.m_numDisconnects == 2 );
+    check( serverAdapter.m_clientId == clientId + 1 );
+    check( serverAdapter.m_hasAddress );
+    check( !serverAdapter.m_connected );
+    check( serverAdapter.m_numConnected == 0 );
+
+    client.Disconnect();
+}
+
 void test_server_client_disconnect_reason_failed_to_serialize()
 {
     const uint64_t clientId = 1;
@@ -7195,6 +7302,7 @@ int main( int argc, char ** argv )
         RUN_TEST( test_client_server_start_stop_restart );
         RUN_TEST( test_client_server_message_failed_to_serialize_reliable_ordered );
         RUN_TEST( test_server_client_disconnect_reason );
+        RUN_TEST( test_server_stop_client_can_be_queried_in_disconnect_callback );
         RUN_TEST( test_server_client_disconnect_reason_failed_to_serialize );
         RUN_TEST( test_client_disconnect_reason );
         RUN_TEST( test_client_disconnect_reason_failed_to_serialize );
