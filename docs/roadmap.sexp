@@ -43,6 +43,7 @@
           ("unreliable-blocks" "data blocks on unreliable-unordered messages")
           ("multiple-channels" "multiple channels on one connection")
           ("serialize" "bitpacker and serialization system")
+          ("relative-ids" "relative message ids waste no bit (serialize format 2.1)")
           ("queue-limits" "full send and receive queues fail cleanly"))
    :columns (("done" "done"))
    :cells (("reliable-ordered" "done" "messages/reliable-ordered")
@@ -51,6 +52,7 @@
            ("unreliable-blocks" "done" "messages/unreliable-blocks")
            ("multiple-channels" "done" "messages/multiple-channels")
            ("serialize" "done" "messages/serialize")
+           ("relative-ids" "done" "messages/relative-ids")
            ("queue-limits" "done" "messages/queue-limits")))
   (:id "messages/reliable-ordered" :type :task :title "reliable-ordered messages, resent until acked" :state :done :evidence ("test.cpp: test_connection_reliable_ordered_messages" "test.cpp: test_single_message_type_reliable") :tested-revision "3bdbaf2b5a669083c4dcf8d77a939e063567468b")
   (:id "messages/unreliable-unordered" :type :task :title "unreliable-unordered messages for time-sensitive data" :state :done :evidence ("test.cpp: test_connection_unreliable_unordered_messages" "test.cpp: test_single_message_type_unreliable") :tested-revision "3bdbaf2b5a669083c4dcf8d77a939e063567468b")
@@ -58,6 +60,7 @@
   (:id "messages/unreliable-blocks" :type :task :title "data blocks on unreliable-unordered messages" :state :done :evidence ("test.cpp: test_connection_unreliable_unordered_blocks") :tested-revision "3bdbaf2b5a669083c4dcf8d77a939e063567468b")
   (:id "messages/multiple-channels" :type :task :title "multiple channels on one connection" :state :done :evidence ("test.cpp: test_connection_reliable_ordered_messages_and_blocks_multiple_channels") :tested-revision "3bdbaf2b5a669083c4dcf8d77a939e063567468b")
   (:id "messages/serialize" :type :task :title "bitpacker and serialization system" :state :done :evidence ("test.cpp: test_bit_array" "test.cpp: test_client_server_message_failed_to_serialize_reliable_ordered" "test.cpp: test_client_server_message_failed_to_serialize_unreliable_unordered") :tested-revision "3bdbaf2b5a669083c4dcf8d77a939e063567468b")
+  (:id "messages/relative-ids" :type :task :title "relative message ids waste no bit (serialize format 2.1)" :state :done :evidence ("test.cpp: test_sequence_relative" "fuzz/corpus/fuzz_connection, decoded by tools/conformance/verify_standard.py"))
   (:id "messages/queue-limits" :type :task :title "full send and receive queues fail cleanly" :state :done :evidence ("test.cpp: test_client_server_message_receive_queue_overflow" "test.cpp: test_client_server_message_exhaust_stream_allocator") :tested-revision "3bdbaf2b5a669083c4dcf8d77a939e063567468b")
   (:id "network" :type :roadmap :title "Networking"
    :rows (("encrypted" "encrypted and signed packets over UDP")

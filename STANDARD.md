@@ -131,6 +131,12 @@ window before taking the difference, so the difference is always positive and
 usually tiny. The underlying `serialize_int_relative` ladder is specified in
 serialize's standard; a difference of 1 costs a single bit.
 
+yojimbo 1.17.0 vendors serialize 2.3.0, which carries serialize **format 2.1**.
+That format narrowed the ladder's bounded tiers by one value each, which saves a
+bit on every difference they carry and changes the bytes. yojimbo 1.16.1 and
+earlier carry the older ladder, so the two misread each other's message ids
+whenever ids in a packet are not consecutive.
+
 ## Messages — unreliable-unordered channels
 
     serialize_bool( hasMessages )

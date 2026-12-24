@@ -38,6 +38,7 @@ Channels of messages and data blocks sent over the connection.
 | data blocks on unreliable-unordered messages | ✅ |
 | multiple channels on one connection | ✅ |
 | bitpacker and serialization system | ✅ |
+| relative message ids waste no bit (serialize format 2.1) | ✅ |
 | full send and receive queues fail cleanly | ✅ |
 | complete | 100% |
 

@@ -16,11 +16,12 @@
 # unfinished-handshake and multi-server AEAD nonce-reuse issues recorded in SECURITY.md.
 # Linking an older system netcode is refused rather than warned about.
 # serialize and reliable also floor at the vendored version because yojimbo's sources are
-# written against it and both define wire formats.
+# written against it and both define wire formats. serialize 2.3.0 carries serialize format 2.1,
+# whose int_relative differs on the wire from every earlier release, so an older one is refused.
 #
 # The vendored column is checked against the vendored headers at configure time, so this file
 # cannot drift from the tree it describes.
 
-serialize  2.1.5   v2.1.5   2.1.5
+serialize  2.3.0   v2.3.0   2.3.0
 reliable   1.4.6   v1.4.6   1.4.6
 netcode    1.5.0   v1.5.0   1.5.0

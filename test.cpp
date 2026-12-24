@@ -971,6 +971,48 @@ void test_network_simulator_zero_percent_no_loss_or_duplicates()
     RestoreRandom();
 }
 
+template <typename Stream> bool serialize_test_sequence_pair( Stream & stream, uint16_t previous, uint16_t & current )
+{
+    serialize_sequence_relative( stream, previous, current );
+    return true;
+}
+
+void test_sequence_relative()
+{
+    // STANDARD.md, "serialize_sequence_relative": each difference costs exactly the width of its tier in
+    // serialize format 2.1, on both sides of the wrap at 65536, and reads back. A serialize with the wider
+    // tiers of format 2.0 costs a different number of bits at most of these differences,
+    // so building against one goes red here.
+
+    struct Case { int difference; int bits; };
+
+    const Case cases[] = { { 1, 1 }, { 2, 4 }, { 5, 4 }, { 6, 7 }, { 21, 7 }, { 22, 12 }, { 277, 12 }, { 278, 17 }, { 4373, 17 }, { 4374, 22 }, { 65535, 22 } };
+
+    const uint16_t starts[] = { 0, 100, 65534, 65535 };
+
+    for ( int i = 0; i < (int) ( sizeof( cases ) / sizeof( cases[0] ) ); ++i )
+    {
+        for ( int j = 0; j < (int) ( sizeof( starts ) / sizeof( starts[0] ) ); ++j )
+        {
+            uint8_t buffer[16];
+            memset( buffer, 0, sizeof( buffer ) );
+
+            const uint16_t previous = starts[j];
+            uint16_t current = uint16_t( previous + cases[i].difference );
+
+            serialize::WriteStream writeStream( buffer, 8 );
+            check( serialize_test_sequence_pair( writeStream, previous, current ) );
+            writeStream.Flush();
+            check( writeStream.GetBitsProcessed() == cases[i].bits );
+
+            uint16_t value = 0;
+            serialize::ReadStream readStream( buffer, writeStream.GetBytesProcessed() );
+            check( serialize_test_sequence_pair( readStream, previous, value ) );
+            check( value == current );
+        }
+    }
+}
+
 void test_bit_array()
 {
     const int Size = 300;
@@ -7082,6 +7124,7 @@ int main( int argc, char ** argv )
         RUN_TEST( test_network_simulator_drains_all_slots );
         RUN_TEST( test_network_simulator_zero_percent_no_loss_or_duplicates );
         RUN_TEST( test_bit_array );
+        RUN_TEST( test_sequence_relative );
         RUN_TEST( test_sequence_buffer );
         RUN_TEST( test_sequence_buffer_reinsert );
         RUN_TEST( test_sequence_buffer_remove_entries_across_wrap );
