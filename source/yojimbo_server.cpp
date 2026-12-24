@@ -109,13 +109,13 @@ namespace yojimbo
         if ( m_server )
         {
             m_boundAddress = m_address;
-            // Clear the member before stopping, so an adapter that calls Stop from inside a
-            // teardown-time SendPacket callback (disconnect packets sent by netcode_server_stop)
-            // can't re-enter here and stop/destroy the same netcode server twice.
-            // ConnectDisconnectCallbackFunction handles m_server being NULL during this window.
+            // Keep m_server until netcode has stopped: netcode_server_stop calls
+            // OnServerClientDisconnected for each client, and the adapter may ask for the client's
+            // id, user data or address there. A call to Stop from inside a callback returns at the
+            // guard above, so the netcode server is stopped and destroyed once.
+            netcode_server_stop( m_server );
             netcode_server_t * server = m_server;
             m_server = NULL;
-            netcode_server_stop( server );
             netcode_server_destroy( server );
         }
         BaseServer::Stop();
@@ -306,11 +306,7 @@ namespace yojimbo
             // Record it before the adapter callback, so OnServerClientDisconnected can query it.
             if ( GetClientDisconnectReason( clientIndex ) == YOJIMBO_SERVER_CLIENT_DISCONNECT_REASON_NONE )
             {
-                // m_server is NULL while Stop tears the netcode server down (cleared before
-                // netcode_server_stop, see Server::Stop). Disconnects delivered during that
-                // window are always netcode SERVER_DISCONNECT, never TIMED_OUT.
-                const int netcodeReason = m_server ? netcode_server_client_disconnect_reason( m_server, clientIndex )
-                                                   : NETCODE_SERVER_CLIENT_DISCONNECT_REASON_SERVER_DISCONNECT;
+                const int netcodeReason = netcode_server_client_disconnect_reason( m_server, clientIndex );
                 SetClientDisconnectReason( clientIndex, netcodeReason == NETCODE_SERVER_CLIENT_DISCONNECT_REASON_TIMED_OUT
                                                             ? YOJIMBO_SERVER_CLIENT_DISCONNECT_REASON_TIMED_OUT
                                                             : YOJIMBO_SERVER_CLIENT_DISCONNECT_REASON_DISCONNECTED );
